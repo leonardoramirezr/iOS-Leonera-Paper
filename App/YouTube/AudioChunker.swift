@@ -25,8 +25,9 @@ enum AudioChunker {
         var offset: Double
     }
 
-    /// 30 minutes at 32 kbit/s is about 7 MB per part.
-    static let chunkDuration: Double = 30 * 60
+    /// 10 minutes at 32 kbit/s is about 2.4 MB per part. Groq also limits the seconds of audio per
+    /// hour (1,800 on its base plan in December 2026), and a part over that limit would never pass.
+    static let chunkDuration: Double = 10 * 60
     private static let sampleRate = 16_000
     /// Groq's upload limit on the free tier, with some margin for the multipart body.
     static let uploadLimit: Int64 = 24 * 1_000_000
