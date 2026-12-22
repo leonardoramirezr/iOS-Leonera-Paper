@@ -1,7 +1,8 @@
 import Foundation
 
 /// How long the summary of a YouTube video is. It is chosen for each link, when it is pasted in
-/// «Añadir artículo» or shared with the share extension; medium by default.
+/// «Añadir artículo» or shared with the share extension, and once for all the videos of a followed
+/// channel; medium by default.
 enum SummaryLength: String, CaseIterable, Identifiable, Codable, Sendable {
     case short, medium, long
 

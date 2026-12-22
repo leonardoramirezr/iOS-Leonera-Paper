@@ -20,14 +20,24 @@ final class Library {
         }
     }
 
+    /// Link to a YouTube channel that waits for its options.
+    struct ChannelLink: Identifiable, Equatable {
+        let url: URL
+        var id: URL { url }
+    }
+
     private(set) var articles: [Article] = []
     private(set) var jobs: [ImportJob] = []
     /// Mensaje breve para mostrar en la parte inferior de la biblioteca.
     var notice: String?
+    /// Link to a YouTube channel that was pasted or shared: `RootView` asks how to follow it.
+    var channelToAdd: ChannelLink?
 
     let storage = ArticleStorage()
     @ObservationIgnored weak var drive: DriveSync?
     @ObservationIgnored weak var youtube: YouTubeSettings?
+    /// Videos that the channel queue is summarizing now.
+    @ObservationIgnored private var channelImports: Set<String> = []
     @ObservationIgnored private var pendingDriveUpdates: [UUID: Task<Void, Never>] = [:]
 
     init() {
@@ -38,9 +48,19 @@ final class Library {
         articles.first { $0.id == id }
     }
 
-    /// Articles shown in the main list (everything not archived).
+    func article(videoID: String) -> Article? {
+        articles.first { $0.videoID == videoID }
+    }
+
+    /// Articles shown in the main list: everything not archived, except the summaries of the
+    /// followed channels, which have their own tab.
     var activeArticles: [Article] {
-        articles.filter { !$0.isArchived }
+        articles.filter { !$0.isArchived && $0.channelID == nil }
+    }
+
+    /// Summaries that a followed channel brought.
+    func articles(channelID: String) -> [Article] {
+        articles.filter { !$0.isArchived && $0.channelID == channelID }
     }
 
     var archivedArticles: [Article] {
@@ -94,10 +114,20 @@ final class Library {
     // MARK: - Importación
 
     func importArticle(from url: URL, summaryLength: SummaryLength = .medium) {
+        if YouTubeLink.isChannel(url) {
+            channelToAdd = ChannelLink(url: url)
+            return
+        }
         let url = YouTubeLink.canonicalURL(for: url) ?? url
+        if let videoID = YouTubeLink.videoID(from: url), channelImports.contains(videoID) {
+            notice = "Ese vídeo ya se está resumiendo en la pestaña Canales."
+            return
+        }
         guard !jobs.contains(where: { $0.url == url && $0.error == nil }) else { return }
         if !url.isFileURL, let existing = articles.first(where: { $0.sourceURL == url }) {
-            notice = "«\(existing.title)» ya está en tu biblioteca."
+            notice = existing.channelID == nil
+                ? "«\(existing.title)» ya está en tu biblioteca."
+                : "«\(existing.title)» ya está resumido en la pestaña Canales."
             return
         }
         jobs.removeAll { $0.url == url }
@@ -137,17 +167,59 @@ final class Library {
             }
             jobs.removeAll { $0.id == jobID }
             removeStagedPDF(url)
-            articles.insert(article, at: 0)
-            persist()
+            add(article)
             notice = "Guardado: \(article.title)"
-            if drive?.autoUpload == true {
-                uploadToDrive(article)
-            }
         } catch {
             if let index = jobs.firstIndex(where: { $0.id == jobID }) {
                 jobs[index].error = error.localizedDescription
             }
         }
+    }
+
+    private func add(_ article: Article) {
+        articles.insert(article, at: 0)
+        persist()
+        if drive?.autoUpload == true {
+            uploadToDrive(article)
+        }
+    }
+
+    // MARK: - YouTube channels
+
+    /// Summarizes a video of a followed channel. The article shows in its channel, not in the main list.
+    func importChannelVideo(_ videoID: String, channelID: String, summaryLength: SummaryLength,
+                            progress: @escaping @MainActor (String) -> Void) async throws -> Article {
+        channelImports.insert(videoID)
+        defer { channelImports.remove(videoID) }
+        var article = try await YouTubeImporter.importVideo(id: videoID,
+                                                            settings: youtube?.configuration ?? YouTubeSettings.Configuration(),
+                                                            summaryLength: summaryLength,
+                                                            storage: storage, progress: progress)
+        article.channelID = channelID
+        add(article)
+        return article
+    }
+
+    /// The import of a video that the user saved by hand and is still running.
+    func runningJob(forVideo videoID: String) -> ImportJob? {
+        jobs.first { $0.error == nil && YouTubeLink.videoID(from: $0.url) == videoID }
+    }
+
+    /// What to do with the summaries of a channel that is no longer followed: they are deleted, or
+    /// moved to the archive.
+    func removeChannel(_ channelID: String, keepingSummaries: Bool) {
+        if keepingSummaries {
+            for index in articles.indices where articles[index].channelID == channelID {
+                articles[index].channelID = nil
+                articles[index].archivedAt = Date()
+            }
+        } else {
+            for article in articles where article.channelID == channelID {
+                try? FileManager.default.removeItem(at: storage.folderURL(for: article))
+            }
+            articles.removeAll { $0.channelID == channelID }
+        }
+        persist()
     }
 
     /// Borra la copia temporal de un PDF (se conserva mientras se pueda reintentar).

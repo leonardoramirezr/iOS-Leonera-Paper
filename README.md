@@ -40,6 +40,10 @@ como Markdown, leerlos con varios estilos, resaltarlos y consultar el diccionari
   summary show in the list, and the article holds the summary. When you paste a
   YouTube link, or share it with *Leonera Paper*, you choose its size (short, medium
   by default, or long). The transcript is not saved. See [YouTube summaries](#youtube-summaries).
+- **YouTube channels**: the *Canales* tab follows channels. When you add one you choose how
+  many of its latest videos to summarize (5, 10 or 15) and the size of the summaries. The
+  app looks for new videos right then and every time you open it, and summarizes the ones
+  that have no summary yet without asking anything. See [YouTube channels](#youtube-channels).
 - **Almacenamiento local** en *Archivos › En mi iPhone › Leonera Paper*: una carpeta
   por artículo con `<artículo>.md` (con *front matter* YAML), `images/` y, si viene
   de un PDF, `<artículo>.pdf`.
@@ -131,7 +135,9 @@ How an import works (`App/YouTube/`):
    changes its clients, update the values in `YouTubeClient.clients` from
    `yt_dlp/extractor/youtube/_base.py`.
 3. `AudioChunker` converts the audio to 16 kHz mono AAC with AVFoundation and splits
-   it into 30-minute parts, which stay under Groq's 25 MB upload limit.
+   it into 10-minute parts, which stay under Groq's limits: 25 MB per file and, on its base
+   plan, 30 minutes of audio per hour. Each part is kept once it is transcribed, so a long
+   video that hits the hourly limit goes on from there.
 4. `GroqTranscriber` sends each part to `/openai/v1/audio/transcriptions`
    (`verbose_json`, for the segment times).
 5. `LLMSummarizer` sends the transcript to the chat completions endpoint of the chosen
@@ -147,6 +153,46 @@ the article is saved, and the transcript is deleted with them. If a step fails (
 example, a missing key), *Reintentar* resumes from that step without downloading or
 transcribing again, and keeps the size chosen for the link.
 
+### YouTube channels
+
+Paste a link to the channel (`/@handle`, `/channel/UC…`, `/c/name`, `/user/name`), its
+`@handle` or a link to one of its videos in the *Canales* tab (**+** button). A channel link
+pasted in *Añadir artículo* or shared from the YouTube app opens the same form.
+
+- **Where the videos come from** (`ChannelFeed`): the public RSS feed of the channel's
+  *Videos* tab (playlist `UULF…`), which needs no API key, lists 15 videos at most and leaves
+  out Shorts and live streams. A channel without that playlist uses its general feed without
+  the Shorts, and when YouTube's feeds are down the list is read from the playlist's page
+  through InnerTube.
+- **When it looks**: when a channel is added, every time the app is opened or comes back to
+  the foreground, and with pull to refresh. A channel checked less than 5 minutes ago is not
+  checked again when the app opens: YouTube itself caches each feed for 15 minutes.
+- **Where the summaries are**: in their channel, not in *Artículos*, so that they do not bury
+  what you saved by hand. Summaries of videos that are no longer among the latest ones stay
+  under *Anteriores*. A summary you delete, or a video you skip (*Omitir*), is not generated
+  again unless you tap *Resumir*.
+
+**The queue** (`ChannelStore`) summarizes one video at a time, the newest first, with 8
+seconds between videos. Doing two at once would not finish sooner, because the quotas run out
+before the time does:
+
+| Limit (December 2026) | Value | What the app does |
+| --- | --- | --- |
+| [Groq](https://console.groq.com/docs/rate-limits), Whisper | 30 minutes of audio per hour, 2 hours per day, 10 requests per minute on the base plan. Check yours in [Limits](https://console.groq.com/settings/limits) | Pauses for as long as the `Retry-After` header says |
+| Language model | Depends on the provider; [Gemini](https://ai.google.dev/gemini-api/docs/rate-limits)'s free tier allows a few requests per minute | Pauses for the `Retry-After` header or Gemini's `retryDelay` |
+| YouTube | About 300 videos per hour without an account; [yt-dlp](https://github.com/yt-dlp/yt-dlp/wiki/Extractors) recommends 5–10 seconds between videos | Waits 8 seconds, and pauses 15 minutes if YouTube refuses |
+
+- Pauses get longer (1, 5, 15 and 60 minutes) while the same limit keeps coming back. They
+  are saved, so closing the app does not skip them; *Continuar ahora* does.
+- With the base plan of Groq, 10 videos of 20 minutes need two days. The queue goes on by
+  itself each time the app is open.
+- A video that fails (private, members only…) does not hold up the rest: it is tried again
+  after an hour, three times at most. If three videos in a row fail, the queue pauses 30
+  minutes instead of spending quota on the rest.
+- A wrong key or model stops the queue until you fix it.
+- iOS suspends the app soon after you leave it or the screen locks. The work done so far is
+  kept and the queue goes on when you come back.
+
 ## Estructura
 
 | Ruta | Contenido |
@@ -154,7 +200,7 @@ transcribing again, and keeps the size chosen for the link.
 | `project.yml` | Proyecto de [XcodeGen](https://github.com/yonaskolb/XcodeGen) (app + extensión de compartir). |
 | `App/` | App SwiftUI: biblioteca, importación (web y PDF), lector, diccionario y Google Drive. |
 | `App/Markdown/` | Intérprete de Markdown con mapa de posiciones (para escribir `==…==` en el sitio exacto). |
-| `App/YouTube/` | YouTube summaries: audio download, conversion, Whisper transcription (Groq) and summary (any OpenAI-compatible provider). |
+| `App/YouTube/` | YouTube summaries: audio download, conversion, Whisper transcription (Groq) and summary (any OpenAI-compatible provider). Followed channels: latest videos and queue. |
 | `ShareExtension/` | Extensión «Compartir» de Safari. |
 | `Shared/` | Código común: cola de enlaces pendientes en un grupo de llavero, enlaces de YouTube y tamaño del resumen. |
 | `Config/` | `Info.plist` y entitlements. |

@@ -24,6 +24,8 @@ struct Article: Identifiable, Codable, Hashable {
     var videoID: String? = nil
     /// Length of the video in seconds.
     var videoDuration: Int? = nil
+    /// YouTube channel that brought the summary. Nil for everything the user saved by hand.
+    var channelID: String? = nil
     /// When the article was archived. Nil while it stays in the main list.
     var archivedAt: Date? = nil
 

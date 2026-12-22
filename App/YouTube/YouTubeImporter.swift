@@ -103,7 +103,16 @@ enum YouTubeImporter {
     /// Deletes the work files of a video whose import was dismissed.
     static func discardWorkFiles(for url: URL) {
         guard let id = YouTubeLink.videoID(from: url) else { return }
+        discardWorkFiles(forVideo: id)
+    }
+
+    static func discardWorkFiles(forVideo id: String) {
         try? FileManager.default.removeItem(at: workFolder(for: id))
+    }
+
+    /// Whether an earlier attempt left work done, so that finishing the video costs less.
+    static func hasWorkFiles(forVideo id: String) -> Bool {
+        FileManager.default.fileExists(atPath: workFolder(for: id).path)
     }
 
     // MARK: - Steps
@@ -127,21 +136,24 @@ enum YouTubeImporter {
             chunks = [AudioChunker.Chunk(url: media, offset: 0)]
         }
 
-        var texts: [String] = []
-        var segments: [Transcript.Segment] = []
-        var language: String?
-        for (index, chunk) in chunks.enumerated() {
+        // Each part is saved as soon as it is transcribed: when Groq's hourly limit stops a long
+        // video halfway, the next attempt continues with the part that was missing.
+        let doneURL = work.appendingPathComponent("transcribed-parts.json")
+        var done = load([Transcript].self, from: doneURL) ?? []
+        if done.count > chunks.count { done = [] }
+        for (index, chunk) in chunks.enumerated().dropFirst(done.count) {
             progress(chunks.count == 1
                      ? "Transcribiendo con Whisper…"
                      : "Transcribiendo con Whisper (parte \(index + 1) de \(chunks.count))…")
             let part = try await GroqTranscriber.transcribe(chunk.url, offset: chunk.offset,
                                                             apiKey: settings.groqAPIKey, model: settings.transcriptionModel)
-            if !part.text.isEmpty { texts.append(part.text) }
-            segments += part.segments
-            language = language ?? part.language
+            done.append(part)
+            save(done, to: doneURL)
         }
+        let texts = done.map(\.text).filter { !$0.isEmpty }
         guard !texts.isEmpty else { throw YouTubeImportError.emptyTranscript }
-        return Transcript(text: texts.joined(separator: " "), language: language, segments: segments)
+        return Transcript(text: texts.joined(separator: " "), language: done.lazy.compactMap(\.language).first,
+                          segments: done.flatMap(\.segments))
     }
 
     /// Saves the largest thumbnail available as `images/thumbnail.jpg`.

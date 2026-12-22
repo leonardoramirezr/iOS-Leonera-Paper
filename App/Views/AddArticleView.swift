@@ -9,6 +9,8 @@ struct AddArticleView: View {
     @State private var text = ""
     @State private var showsPDFPicker = false
     @State private var summaryLength = SummaryLength.medium
+    /// Link to a channel, whose own form opens once this one is closed.
+    @State private var channelURL: URL?
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -25,6 +27,11 @@ struct AddArticleView: View {
                         if let url = urls.first {
                             text = url.absoluteString
                         }
+                    }
+                    if let url, YouTubeLink.isChannel(url) {
+                        Label("Canal de YouTube: a continuación eliges cuántos vídeos resumir y el tamaño de los resúmenes.",
+                              systemImage: "play.rectangle.on.rectangle")
+                            .font(.footnote)
                     }
                     if let url, YouTubeLink.isVideo(url) {
                         if youtube.canSummarizeVideos {
@@ -79,11 +86,14 @@ struct AddArticleView: View {
                     Button("Cancelar") { dismiss() }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("Guardar", action: save)
+                    Button(url.map(YouTubeLink.isChannel) == true ? "Continuar" : "Guardar", action: save)
                         .disabled(url == nil)
                 }
             }
             .onAppear { focused = true }
+            .onDisappear {
+                if let channelURL { library.importArticle(from: channelURL) }
+            }
         }
         .presentationDetents([.medium, .large])
     }
@@ -98,7 +108,11 @@ struct AddArticleView: View {
 
     private func save() {
         guard let url else { return }
-        library.importArticle(from: url, summaryLength: summaryLength)
+        if YouTubeLink.isChannel(url) {
+            channelURL = url
+        } else {
+            library.importArticle(from: url, summaryLength: summaryLength)
+        }
         dismiss()
     }
 }

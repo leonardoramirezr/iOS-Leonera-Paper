@@ -5,6 +5,8 @@ struct AIServiceError: LocalizedError {
     var service: String
     var status: Int
     var message: String
+    /// Seconds the server asks to wait before trying again, when it says so.
+    var retryAfter: Double? = nil
 
     var errorDescription: String? {
         switch status {
@@ -30,7 +32,7 @@ enum AIService {
             }
             if (200..<300).contains(http.statusCode) { return data }
 
-            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) }
+            let retryAfter = http.value(forHTTPHeaderField: "Retry-After").flatMap { Double($0) } ?? retryDelay(in: data)
             if [429, 500, 502, 503].contains(http.statusCode), attempt < retries, (retryAfter ?? 0) <= 60 {
                 attempt += 1
                 let delay = retryAfter ?? Double(5 * attempt * attempt)
@@ -39,7 +41,8 @@ enum AIService {
             }
             throw AIServiceError(service: service, status: http.statusCode,
                                  message: errorMessage(in: data)
-                                    ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode))
+                                    ?? HTTPURLResponse.localizedString(forStatusCode: http.statusCode),
+                                 retryAfter: retryAfter)
         }
     }
 
@@ -50,11 +53,23 @@ enum AIService {
 
     /// `{"error": {"message": …}}` (OpenAI style), also wrapped in an array as Gemini sometimes does.
     private static func errorMessage(in data: Data) -> String? {
-        let json = try? JSONSerialization.jsonObject(with: data)
-        let object = (json as? [String: Any]) ?? (json as? [[String: Any]])?.first
+        let object = errorObject(in: data)
         if let error = object?["error"] as? [String: Any], let message = error["message"] as? String {
             return message
         }
         return object?["error"] as? String
+    }
+
+    /// Gemini has no `Retry-After` header: it sends `"retryDelay": "34s"` among the error details.
+    static func retryDelay(in data: Data) -> Double? {
+        let details = (errorObject(in: data)?["error"] as? [String: Any])?["details"] as? [[String: Any]]
+        guard let delay = details?.lazy.compactMap({ $0["retryDelay"] as? String }).first,
+              delay.hasSuffix("s") else { return nil }
+        return Double(delay.dropLast())
+    }
+
+    private static func errorObject(in data: Data) -> [String: Any]? {
+        let json = try? JSONSerialization.jsonObject(with: data)
+        return (json as? [String: Any]) ?? (json as? [[String: Any]])?.first
     }
 }
